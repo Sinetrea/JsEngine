@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class SeraphicPassive implements Listener {
 
-    // MMOItems ID của vật phẩm.
+    // MMOItems ID của Items
     private static final String ITEM_ID = "MANH274";
 
     private static final String HIGH_HP_DAMAGE_KEY = "seraphic_high_hp_damage";
@@ -107,7 +107,6 @@ public class SeraphicPassive implements Listener {
         this.mmo = mmo;
         Bukkit.getPluginManager().registerEvents(this, plugin);
 
-        // Đồng bộ buff khi đang cầm vật phẩm và HP trên 70%.
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             for (Player player : Bukkit.getOnlinePlayers()) {
                 boolean highHp = isHolding(player)
@@ -240,7 +239,6 @@ public class SeraphicPassive implements Listener {
         double hpBonus = Math.min(JUDGMENT_MAX_HP_LOST_BONUS,
                 hpLostPercent * JUDGMENT_DAMAGE_PER_HP_LOST_PERCENT);
 
-        // 100% hit gốc + 125% sát thương cộng thêm + bonus tầng + bonus HP đã mất.
         return 1.0 + JUDGMENT_ADDITIONAL_BASE_DAMAGE + stackBonus + hpBonus;
     }
 
@@ -250,12 +248,9 @@ public class SeraphicPassive implements Listener {
         UUID targetId = target.getUniqueId();
         long now = System.currentTimeMillis();
 
-        // Lumen Mark vulnerability đã được nhân ở onDamage phía trên.
-        // Ở đây chỉ nhân hệ số riêng của Judgment để không tính trùng 1,5%/tầng.
         double judgmentMultiplier = getJudgmentMultiplier(target, stacks);
         event.setDamage(event.getDamage() * judgmentMultiplier);
 
-        // Tiêu thụ dấu cũ. Sau đó đòn đánh thứ 6 tạo một dấu mới (1/10).
         marks.remove(targetId);
         applyMark(player, target, 0);
 
@@ -273,15 +268,12 @@ public class SeraphicPassive implements Listener {
                 target.getLocation().add(0, 1, 0), 55, 0.7, 0.8, 0.7, 0.08);
         player.getWorld().spawnParticle(Particle.FLASH, target.getLocation().add(0, 1, 0), 1);
 
-        // Ghi nhận người tung Judgment nếu chính đòn này đủ sát thương kết liễu.
         double healthPool = target.getHealth();
         if (target instanceof Player targetPlayer)
             healthPool += targetPlayer.getAbsorptionAmount();
         if (event.getFinalDamage() >= healthPool) {
             PendingJudgment pending = new PendingJudgment(playerId);
             pendingJudgments.put(targetId, pending);
-            // Nếu đòn này không thực sự kết liễu (do plugin khác chỉnh damage), bỏ đánh
-            // dấu.
             Bukkit.getScheduler().runTaskLater(plugin,
                     () -> pendingJudgments.remove(targetId, pending), 1L);
         }
@@ -327,8 +319,6 @@ public class SeraphicPassive implements Listener {
         MarkData activeMark = getActiveMark(target);
         int activeStacks = activeMark == null ? 0 : activeMark.stacks;
 
-        // Lumen Mark tăng sát thương nhận vào từ MỌI nguồn, kể cả sát thương không phải
-        // cận chiến.
         if (activeStacks > 0) {
             event.setDamage(event.getDamage()
                     * (1.0 + MARK_DAMAGE_TAKEN_PER_STACK * activeStacks));
@@ -344,13 +334,10 @@ public class SeraphicPassive implements Listener {
         UUID targetId = target.getUniqueId();
         long now = System.currentTimeMillis();
 
-        // Chỉ cộng tiếp tầng nếu người đánh hiện tại là chủ sở hữu dấu đang có.
         int ownStacks = activeMark != null && activeMark.owner.equals(playerId)
                 ? activeMark.stacks
                 : 0;
 
-        // Kiểm tra số tầng TRƯỚC khi cộng dấu của đòn đánh hiện tại:
-        // 5 hit đầu tích đủ 5 tầng, hit thứ 6 mới kích hoạt Judgment.
         boolean judgmentReady = ownStacks >= JUDGMENT_REQUIRED_STACKS
                 && now >= judgmentCooldownUntil.getOrDefault(playerId, 0L);
 
@@ -384,8 +371,6 @@ public class SeraphicPassive implements Listener {
             return;
         }
 
-        // Nội tại riêng của Lumen Mark: mục tiêu chết khi còn dấu -> chủ dấu hồi 5% HP
-        // tối đa.
         if (mark != null && System.currentTimeMillis() < mark.expireAt) {
             Player owner = Bukkit.getPlayer(mark.owner);
             if (owner != null && owner.isOnline() && !owner.isDead()) {

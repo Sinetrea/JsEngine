@@ -1,0 +1,6 @@
+# Mapping of MMOItems IDs to JS filenames (without the .js extension).
+# Example:
+# item-scripts:
+#   SUONGMAI: PASSIVESUONGMAI
+#   VO_SOTHANHO: PASSIVEDEFENSE
+item-scripts: { SUMMER: PASSIVESUONGMAI }

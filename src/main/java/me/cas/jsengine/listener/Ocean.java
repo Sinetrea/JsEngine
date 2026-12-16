@@ -113,17 +113,14 @@ public class Ocean implements Listener {
 
                         boolean holding = isHolding(p);
 
-                        // +16% Công kích
                         mmo.syncRelative(
                                 p, "ocean_atk", holding,
                                 "ATTACK_DAMAGE", 16);
 
-                        // +12% Tỉ lệ bạo kích
                         mmo.syncRelative(
                                 p, "ocean_crit", holding,
                                 "CRITICAL_STRIKE_CHANCE", 12);
 
-                        // Bỏ vật phẩm thì xóa tầng
                         if (!holding) {
                             clearAura(p);
                         } else {
@@ -133,13 +130,11 @@ public class Ocean implements Listener {
                             }
                         }
 
-                        // Biển Bảo Vệ hết hạn
                         Long protectionExpire = protectionTime.get(uuid);
                         if (protectionExpire != null && now >= protectionExpire) {
                             protectionTime.remove(uuid);
                         }
 
-                        // Hồi khả năng kích hoạt khi HP trên 30%
                         if (p.getHealth() > p.getMaxHealth() * 0.3) {
                             protectionReady.put(uuid, true);
                         }
@@ -160,16 +155,13 @@ public class Ocean implements Listener {
 
         int stack = getStacks(p);
 
-        // Mỗi tầng tăng 6% sát thương
         if (stack > 0) {
             e.setDamage(e.getDamage() * (1 + stack * 0.06));
         }
 
-        // Gây sát thương xong mới tích tầng
         addStack(p);
     }
 
-    // Biển Bảo Vệ
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     public void onTakeDamage(EntityDamageEvent e) {
 
@@ -183,27 +175,22 @@ public class Ocean implements Listener {
 
         Long activeUntil = protectionTime.get(uuid);
 
-        // Đang được bảo vệ: giảm trực tiếp 50% sát thương
         if (activeUntil != null && now < activeUntil) {
             e.setDamage(e.getDamage() * 0.5);
             return;
         }
 
-        // HP dự kiến sau khi nhận sát thương
         double hpAfter = p.getHealth() - e.getFinalDamage();
 
         if (hpAfter >= p.getMaxHealth() * 0.3)
             return;
 
-        // Chỉ kích hoạt một lần mỗi đợt HP thấp
         if (!protectionReady.getOrDefault(uuid, true))
             return;
 
         protectionReady.put(uuid, false);
         protectionTime.put(uuid, now + PROTECTION_DURATION);
 
-        // Đòn đánh kích hoạt vẫn nhận sát thương bình thường.
-        // Những đòn tiếp theo mới được giảm 50%.
         p.sendMessage("§b✦ Biển Bảo Vệ §7→ §eSức Mạnh Biển Sâu!");
     }
 

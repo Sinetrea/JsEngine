@@ -1,4 +1,3 @@
-// Sương Mai: chỉ kích hoạt khi trang bị ở tay phụ.
 REQUIRE_SLOT = "off";
 TICK_RATE = 10;
 
@@ -7,7 +6,6 @@ function onEquip(p, item) {
 }
 
 function onTick(p, item) {
-    // Max HP đạt 350 thì +5 ATTACK_SPEED.
     if (MMO.getMaxHp(p) >= 350) {
         MMO.syncRelative(p, "sm_attack_speed", true, "ATTACK_SPEED", 5);
     } else {

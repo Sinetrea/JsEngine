@@ -43,7 +43,6 @@
             <version>${graal.version}</version>
         </dependency>
 
-        <!-- Regex (🔥 FIX LỖI CỦA BẠN) -->
         <dependency>
             <groupId>org.graalvm.regex</groupId>
             <artifactId>regex</artifactId>
@@ -116,7 +115,6 @@
                         </goals>
                         <configuration>
                             <minimizeJar>false</minimizeJar>
-                            <!-- 🔥 FIX SERVICE LOADER (QUAN TRỌNG) -->
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>

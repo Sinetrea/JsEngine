@@ -98,11 +98,9 @@ function onDamage(e, p, item) {
     var currentHp =
         p.getHealth();
 
-    // Chỉ kích khi dưới 35%
     if (currentHp / maxHp > 0.35)
         return;
 
-    // 25% tỉ lệ
     if (Math.random() > 0.25)
         return;
 

@@ -77,7 +77,6 @@ public class TheSea3Sword implements Listener {
         return ITEM_ID.equalsIgnoreCase(mmo.getId(item));
     }
 
-    // Debuff dành cho Player bằng MMOItems
     private void applyPlayerDebuff(Player target) {
         UUID uuid = target.getUniqueId();
 
@@ -108,7 +107,6 @@ public class TheSea3Sword implements Listener {
         playerDebuffs.put(uuid, task);
     }
 
-    // Debuff giáp dành cho Mob bằng AttributeModifier
     private void applyMobDebuff(LivingEntity target) {
         UUID uuid = target.getUniqueId();
 
@@ -174,30 +172,25 @@ public class TheSea3Sword implements Listener {
         if (attacker == null)
             return;
 
-        // Mob đang bị debuff: giảm 10% sát thương đầu ra
         if (!(attacker instanceof Player)
                 && mobDebuffs.containsKey(attacker.getUniqueId())) {
             event.setDamage(event.getDamage() * 0.90);
         }
 
-        // Chỉ kích hoạt nội tại khi Player cầm đúng kiếm
         if (!(attacker instanceof Player player))
             return;
         if (!isHoldingSword(player))
             return;
 
-        // Áp dụng debuff lên mục tiêu
         if (target instanceof Player targetPlayer) {
             applyPlayerDebuff(targetPlayer);
         } else {
             applyMobDebuff(target);
         }
 
-        // Nội tại khi HP dưới 50%
         if (player.getHealth() < player.getMaxHealth() * 0.5) {
             double originalDamage = event.getDamage();
 
-            // +20% sát thương và thêm 5% sát thương gốc
             event.setDamage(originalDamage * 1.25);
 
             target.addPotionEffect(new PotionEffect(
