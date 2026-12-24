@@ -68,12 +68,6 @@
             <systemPath>${project.basedir}/libs/MythicLib-dist-1.7.1-SNAPSHOT.jar</systemPath>
         </dependency>
 
-        <!-- bStats support retained from CustomMMOItemsStats. -->
-        <dependency>
-            <groupId>org.bstats</groupId>
-            <artifactId>bstats-bukkit</artifactId>
-            <version>3.0.2</version>
-        </dependency>
     </dependencies>
 
     <build>
@@ -100,12 +94,6 @@
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>
-                            <relocations>
-                                <relocation>
-                                    <pattern>org.bstats</pattern>
-                                    <shadedPattern>me.cas.jsengine.lib.bstats</shadedPattern>
-                                </relocation>
-                            </relocations>
                         </configuration>
                     </execution>
                 </executions>

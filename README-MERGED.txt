@@ -8,7 +8,6 @@ WHAT CHANGED
 - Existing stat GUI metadata is preserved: displayed-material, displayed-name,
   displayed-lore, and disallowed-types.
 - JS_PASSIVE remains a STRING_LIST MMOItems stat and can store multiple script names.
-- bStats is retained and follows options.bstats (true = enabled, false = disabled).
 - No CustomMMOItemsStats.jar or CustomMMOItemsStats Maven dependency is used.
 
 BUILD

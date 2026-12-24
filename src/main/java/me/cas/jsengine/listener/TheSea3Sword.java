@@ -18,6 +18,8 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.potion.PotionEffect;
@@ -49,6 +51,7 @@ public class TheSea3Sword implements Listener {
     private final Map<UUID, BukkitTask> mobDebuffs = new ConcurrentHashMap<>();
 
     private final NamespacedKey mobArmorKey;
+    private final java.util.Set<UUID> applied = ConcurrentHashMap.newKeySet();
 
     public TheSea3Sword(JsEngine plugin, MMOBridge mmo) {
         this.plugin = plugin;
@@ -60,16 +63,54 @@ public class TheSea3Sword implements Listener {
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             for (Player player : Bukkit.getOnlinePlayers()) {
                 boolean holding = isHoldingSword(player);
-
-                mmo.syncFlat(
-                        player, DAMAGE_KEY, holding,
-                        "ATTACK_DAMAGE", 24);
-
-                mmo.syncFlat(
-                        player, CRIT_KEY, holding,
-                        "CRITICAL_STRIKE_POWER", 30);
+                boolean was = applied.contains(player.getUniqueId());
+                if (holding == was) continue;
+                syncWeapon(player, holding);
             }
         }, 0L, 20L);
+    }
+
+    private void syncWeapon(Player player, boolean holding) {
+        plugin.runStatBatch(player, () -> {
+            mmo.syncFlat(player, DAMAGE_KEY, holding, "ATTACK_DAMAGE", 24);
+            mmo.syncFlat(player, CRIT_KEY, holding, "CRITICAL_STRIKE_POWER", 30);
+        });
+        if (holding) applied.add(player.getUniqueId());
+        else applied.remove(player.getUniqueId());
+    }
+
+    private void refreshWeapon(Player player) {
+        boolean holding = isHoldingSword(player);
+        if (holding != applied.contains(player.getUniqueId()))
+            syncWeapon(player, holding);
+    }
+
+    @EventHandler
+    public void onHeldItemChange(PlayerItemHeldEvent event) {
+        Bukkit.getScheduler().runTask(plugin, () -> refreshWeapon(event.getPlayer()));
+    }
+
+    @EventHandler
+    public void onSwapHandItems(PlayerSwapHandItemsEvent event) {
+        Bukkit.getScheduler().runTask(plugin, () -> refreshWeapon(event.getPlayer()));
+    }
+
+    @EventHandler
+    public void onJoin(org.bukkit.event.player.PlayerJoinEvent event) {
+        Bukkit.getScheduler().runTask(plugin, () -> refreshWeapon(event.getPlayer()));
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        Player player = event.getPlayer();
+        UUID uuid = player.getUniqueId();
+        BukkitTask playerTask = playerDebuffs.remove(uuid);
+        if (playerTask != null) playerTask.cancel();
+        mmo.removeStat(player, PLAYER_ARMOR_KEY);
+        mmo.removeStat(player, PLAYER_DAMAGE_KEY);
+        mmo.removeStat(player, DAMAGE_KEY);
+        mmo.removeStat(player, CRIT_KEY);
+        applied.remove(uuid);
     }
 
     private boolean isHoldingSword(Player player) {
@@ -203,18 +244,4 @@ public class TheSea3Sword implements Listener {
         }
     }
 
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        Player player = event.getPlayer();
-        UUID uuid = player.getUniqueId();
-
-        BukkitTask task = playerDebuffs.remove(uuid);
-        if (task != null)
-            task.cancel();
-
-        mmo.removeStat(player, PLAYER_ARMOR_KEY);
-        mmo.removeStat(player, PLAYER_DAMAGE_KEY);
-        mmo.removeStat(player, DAMAGE_KEY);
-        mmo.removeStat(player, CRIT_KEY);
-    }
 }

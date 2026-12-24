@@ -9,6 +9,7 @@ import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.Bukkit;
@@ -40,6 +41,8 @@ public class Ocean implements Listener {
 
     private final Map<UUID, Long> protectionTime = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> protectionReady = new ConcurrentHashMap<>();
+    private final Map<UUID, Boolean> applied = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> refreshTokens = new ConcurrentHashMap<>();
 
     public Ocean(JsEngine plugin, MMOBridge mmo) {
         this.plugin = plugin;
@@ -48,6 +51,7 @@ public class Ocean implements Listener {
         Bukkit.getPluginManager().registerEvents(this, plugin);
         for (Player player : Bukkit.getOnlinePlayers()) {
             updateHoldingCache(player);
+            refresh(player);
         }
         startScheduler();
     }
@@ -61,24 +65,38 @@ public class Ocean implements Listener {
         holdingCache.put(player.getUniqueId(), holding);
     }
 
-    private void scheduleHoldingCacheUpdate(Player player) {
-        if (player == null)
+    private void refresh(Player p) {
+        boolean holding = isHolding(p);
+        boolean was = Boolean.TRUE.equals(applied.get(p.getUniqueId()));
+        if (holding == was)
             return;
+        syncStats(p, holding);
+    }
 
+    private void syncStats(Player p, boolean holding) {
+        plugin.runStatBatch(p, () -> {
+            mmo.syncRelative(p, "ocean_atk", holding, "ATTACK_DAMAGE", 16);
+            mmo.syncRelative(p, "ocean_crit", holding, "CRITICAL_STRIKE_CHANCE", 12);
+        });
+        if (holding) applied.put(p.getUniqueId(), true);
+        else applied.remove(p.getUniqueId());
+    }
+
+    private void markPending(Player p) {
+        UUID uuid = p.getUniqueId();
+        long token = java.util.concurrent.ThreadLocalRandom.current().nextLong();
+        refreshTokens.put(uuid, token);
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (player.isOnline()) {
-                updateHoldingCache(player);
-            }
+            if (!refreshTokens.remove(uuid, token) || !p.isOnline()) return;
+            updateHoldingCache(p);
+            refresh(p);
         });
     }
 
     private boolean isHolding(Player player) {
         UUID uuid = player.getUniqueId();
         Boolean cached = holdingCache.get(uuid);
-
-        if (cached != null)
-            return cached;
-
+        if (cached != null) return cached;
         updateHoldingCache(player);
         return holdingCache.getOrDefault(uuid, false);
     }
@@ -112,14 +130,6 @@ public class Ocean implements Listener {
                         UUID uuid = p.getUniqueId();
 
                         boolean holding = isHolding(p);
-
-                        mmo.syncRelative(
-                                p, "ocean_atk", holding,
-                                "ATTACK_DAMAGE", 16);
-
-                        mmo.syncRelative(
-                                p, "ocean_crit", holding,
-                                "CRITICAL_STRIKE_CHANCE", 12);
 
                         if (!holding) {
                             clearAura(p);
@@ -197,54 +207,58 @@ public class Ocean implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onInventoryClick(InventoryClickEvent event) {
         if (event.getWhoClicked() instanceof Player player) {
-            scheduleHoldingCacheUpdate(player);
+            markPending(player);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onInventoryDrag(InventoryDragEvent event) {
         if (event.getWhoClicked() instanceof Player player) {
-            scheduleHoldingCacheUpdate(player);
+            markPending(player);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onInventoryClose(InventoryCloseEvent event) {
         if (event.getPlayer() instanceof Player player) {
-            scheduleHoldingCacheUpdate(player);
+            markPending(player);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onSwapHands(PlayerSwapHandItemsEvent event) {
-        scheduleHoldingCacheUpdate(event.getPlayer());
+        markPending(event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onHeldItemChange(PlayerItemHeldEvent event) {
+        markPending(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onDrop(PlayerDropItemEvent event) {
-        scheduleHoldingCacheUpdate(event.getPlayer());
+        markPending(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPickup(EntityPickupItemEvent event) {
         if (event.getEntity() instanceof Player player) {
-            scheduleHoldingCacheUpdate(player);
+            markPending(player);
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onJoin(PlayerJoinEvent event) {
-        scheduleHoldingCacheUpdate(event.getPlayer());
+        markPending(event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onRespawn(PlayerRespawnEvent event) {
-        scheduleHoldingCacheUpdate(event.getPlayer());
+        markPending(event.getPlayer());
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
-        Player player = e.getPlayer();
         Player p = e.getPlayer();
         UUID uuid = p.getUniqueId();
 
@@ -253,6 +267,8 @@ public class Ocean implements Listener {
         protectionTime.remove(uuid);
         protectionReady.remove(uuid);
         holdingCache.remove(uuid);
+        applied.remove(uuid);
+        refreshTokens.remove(uuid);
 
         mmo.removeStat(p, "ocean_atk");
         mmo.removeStat(p, "ocean_crit");

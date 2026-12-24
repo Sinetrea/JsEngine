@@ -46,6 +46,9 @@ public final class MMOBridge {
     private final ThreadLocal<SlotContext> activeSlot = new ThreadLocal<>();
     private final Map<UUID, Map<String, java.util.Set<String>>> slotKeys = new ConcurrentHashMap<>();
     private final Map<UUID, Map<String, java.util.Set<BukkitTask>>> slotTasks = new ConcurrentHashMap<>();
+    private final java.util.Set<UUID> pendingFullUpdates = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, Map<String, Boolean>> pendingStatRefresh = new ConcurrentHashMap<>();
+    private final Map<UUID, Integer> statBatchDepth = new ConcurrentHashMap<>();
 
     private static final class SlotContext {
         final UUID player;
@@ -149,13 +152,11 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
         if (item == null || item.getType().isAir()) {
             return null;
         }
-
         try {
             NBTItem nbt = NBTItem.get(item);
             if (nbt == null) {
                 return null;
             }
-
             return MMOItems.getID(nbt);
         } catch (Exception ignored) {
             return null;
@@ -320,9 +321,9 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
     private void requestStatUpdate(Player player) {
         if (player == null) return;
         UUID uuid = player.getUniqueId();
-        if (!pendingStatUpdates.add(uuid)) return;
+        if (!pendingFullUpdates.add(uuid)) return;
         Bukkit.getScheduler().runTask(plugin, () -> {
-            pendingStatUpdates.remove(uuid);
+            pendingFullUpdates.remove(uuid);
             if (!player.isOnline()) return;
             try {
                 PlayerData data = PlayerData.get(player);
@@ -331,6 +332,40 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
                 plugin.getLogger().warning("Could not refresh stats for " + player.getName() + ": " + ex.getMessage());
             }
         });
+    }
+
+    public void beginStatBatch(Player player) {
+        if (player != null) statBatchDepth.merge(player.getUniqueId(), 1, Integer::sum);
+    }
+
+    public void endStatBatch(Player player) {
+        if (player == null) return;
+        statBatchDepth.computeIfPresent(player.getUniqueId(), (uuid, depth) -> depth <= 1 ? null : depth - 1);
+    }
+
+    public void requestStatRefresh(Player player, String statName) {
+        if (player == null || statName == null || statName.isBlank() || !player.isOnline()) return;
+        UUID uuid = player.getUniqueId();
+        Map<String, Boolean> pending = pendingStatRefresh.computeIfAbsent(uuid, id -> new ConcurrentHashMap<>());
+        if (pending.putIfAbsent(statName, Boolean.TRUE) != null) return;
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            Map<String, Boolean> current = pendingStatRefresh.get(uuid);
+            if (current == null || current.remove(statName) == null) return;
+            try {
+                if (player.isOnline()) {
+                    MMOPlayerData data = MMOPlayerData.get(player);
+                    if (data != null) data.getStatMap().update(statName);
+                }
+            } catch (Exception ex) {
+                plugin.getLogger().warning("Could not refresh " + statName + " for " + player.getName() + ": " + ex.getMessage());
+            } finally {
+                if (current.isEmpty()) pendingStatRefresh.remove(uuid, current);
+            }
+        });
+    }
+
+    public void refreshAllStats(Player player) {
+        requestStatUpdate(player);
     }
 
     private void addStatInternal(Player player, String statName, double amount, String key, ModifierType type) {
@@ -380,7 +415,8 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
                         .computeIfAbsent(context.slot, k -> ConcurrentHashMap.newKeySet()).add(key);
             }
 
-            requestStatUpdate(player);
+            if (plugin.isTicking(player) || statBatchDepth.getOrDefault(uuid, 0) > 0) requestStatRefresh(player, statName);
+            else requestStatUpdate(player);
         } catch (Exception e) {
             e.printStackTrace();
         }
@@ -456,7 +492,8 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
                 e.printStackTrace();
             }
 
-            requestStatUpdate(player);
+            if (plugin.isTicking(player) || statBatchDepth.getOrDefault(uuid, 0) > 0) requestStatRefresh(player, mod.getStat());
+            else requestStatUpdate(player);
             if (map.isEmpty()) {
                 modifiers.remove(uuid);
             }
@@ -689,6 +726,9 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
         modifiers.clear();
         modifierDetails.clear();
         pendingStatUpdates.clear();
+        pendingFullUpdates.clear();
+        pendingStatRefresh.clear();
+        statBatchDepth.clear();
         marks.clear();
         cooldowns.clear();
         for (Map<String, StackValue> map : stacks.values()) for (StackValue value : map.values()) if (value.task != null) value.task.cancel();
@@ -704,6 +744,7 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
         }
 
         UUID uuid = player.getUniqueId();
+        statBatchDepth.remove(uuid);
 
         try {
             MMOPlayerData data = MMOPlayerData.get(player);
@@ -739,6 +780,8 @@ public MMOBridge(JsEngine plugin) { this.plugin = plugin; }
 
         marks.remove(uuid);
         pendingStatUpdates.remove(uuid);
+        pendingFullUpdates.remove(uuid);
+        pendingStatRefresh.remove(uuid);
         slotKeys.remove(uuid);
         Map<String, java.util.Set<BukkitTask>> playerTasks = slotTasks.remove(uuid);
         if (playerTasks != null) for (java.util.Set<BukkitTask> tasks : playerTasks.values()) for (BukkitTask task : tasks) { task.cancel(); scheduledTasks.remove(task); }
