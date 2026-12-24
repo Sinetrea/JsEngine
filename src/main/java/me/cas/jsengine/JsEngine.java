@@ -89,10 +89,9 @@ public class JsEngine extends JavaPlugin implements Listener {
         this.mmo = new MMOBridge(this);
     }
 
-    private final Map<UUID, Map<String, Boolean>> marks = new ConcurrentHashMap<>();
     private final Map<UUID, CachedInventory> inventoryCache = new ConcurrentHashMap<>();
-    private final Map<UUID, Boolean> holdingCache = new ConcurrentHashMap<>();
-    private final Map<UUID, Boolean> actionBarVisible = new ConcurrentHashMap<>();
+    private final Map<org.bukkit.Material, Map<String, String>> itemScriptCache = new ConcurrentHashMap<>();
+    private final Map<String, String> mappedScriptCache = new ConcurrentHashMap<>();
 
     @Override
     public void onDisable() {
@@ -120,6 +119,143 @@ public class JsEngine extends JavaPlugin implements Listener {
         return "OK";
     }
 
+    private long tick;
+    private static final int INVENTORY_CHECK_INTERVAL = 10;
+
+    public boolean isTicking(Player player) {
+        return player != null && activeScripts.get().contains(player.getUniqueId());
+    }
+
+    private final ThreadLocal<java.util.Set<UUID>> activeScripts = ThreadLocal.withInitial(java.util.HashSet::new);
+    private final ThreadLocal<java.util.Map<UUID, Integer>> scriptDepth = ThreadLocal.withInitial(java.util.HashMap::new);
+
+    public boolean beginScript(Player player) {
+        if (player == null) return false;
+        UUID id = player.getUniqueId();
+        java.util.Map<UUID, Integer> depths = scriptDepth.get();
+        int depth = depths.getOrDefault(id, 0);
+        depths.put(id, depth + 1);
+        if (depth == 0) activeScripts.get().add(id);
+        return true;
+    }
+
+    public void endScript(Player player) {
+        if (player == null) return;
+        UUID id = player.getUniqueId();
+        java.util.Map<UUID, Integer> depths = scriptDepth.get();
+        int depth = depths.getOrDefault(id, 0);
+        if (depth <= 1) {
+            depths.remove(id);
+            activeScripts.get().remove(id);
+        } else {
+            depths.put(id, depth - 1);
+        }
+        if (depths.isEmpty()) scriptDepth.remove();
+        if (activeScripts.get().isEmpty()) activeScripts.remove();
+    }
+
+    public void runStatBatch(Player player, Runnable task) {
+        mmo.beginStatBatch(player);
+        try {
+            task.run();
+        } finally {
+            mmo.endStatBatch(player);
+        }
+    }
+
+
+    public void runSlotBatch(Player player, String slot, Runnable task) {
+        mmo.beginSlot(player, slot);
+        try {
+            runStatBatch(player, task);
+        } finally {
+            mmo.endSlot();
+        }
+    }
+
+    public void runScript(Player player, String script, String function, String slot, Object... args) {
+        if (player == null) return;
+        ScriptRuntime runtime = scripts.get(script);
+        if (runtime == null) return;
+        if (!"onUnequip".equals(function) && runtime.requireSlot != null && !runtime.requireSlot.equalsIgnoreCase(slot)) return;
+        runScriptInternal(player, script, function, slot, args);
+    }
+
+    private void runScriptInternal(Player player, String script, String function, String slot, Object... args) {
+        ScriptRuntime runtime = scripts.get(script);
+        if (runtime == null) return;
+        if (!"onUnequip".equals(function) && runtime.requireSlot != null && !runtime.requireSlot.equalsIgnoreCase(slot)) return;
+        if ("onUnequip".equals(function)) {
+            runSlotBatch(player, slot, () -> {
+                boolean started = beginScript(player);
+                try {
+                    call(script, function, args);
+                } finally {
+                    if (started) endScript(player);
+                }
+            });
+            return;
+        }
+        if (runtime.isDisabled()) return;
+        runSlotBatch(player, slot, () -> {
+            boolean started = beginScript(player);
+            try {
+                call(script, function, args);
+            } finally {
+                if (started) endScript(player);
+            }
+        });
+    }
+
+    private void runTick() {
+        long currentTick = ++tick;
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            CachedInventory cache = inventoryCache.get(p.getUniqueId());
+            if (cache == null) continue;
+            try {
+                dispatchTick(p, cache, currentTick);
+            } catch (RuntimeException ex) {
+                getLogger().warning("Lỗi bộ điều phối onTick: " + ex.getMessage());
+            }
+        }
+    }
+
+    private void dispatchTick(Player p, CachedInventory cache, long currentTick) {
+        if (cache.tickEntries.isEmpty())
+            return;
+        for (TickEntry entry : cache.tickEntries) {
+            ScriptRuntime runtime = entry.runtime;
+            if (runtime == null || runtime.isDisabled() || currentTick % runtime.tickRate != 0) continue;
+            runCachedTick(p, entry);
+        }
+    }
+
+    private void runCachedTick(Player player, TickEntry entry) {
+        if (entry.runtime.isDisabled()) return;
+        mmo.beginSlot(player, entry.slot);
+        try {
+            runStatBatch(player, () -> {
+                boolean started = beginScript(player);
+                try {
+                    entry.onTick.execute(player, entry.item);
+                    entry.runtime.recordSuccess();
+                } catch (Exception ex) {
+                    if (entry.runtime.recordFailure()) {
+                        getLogger().severe("Script " + entry.script + " bị tắt sau 5 lỗi liên tiếp. Lỗi gần nhất ở onTick: "
+                                + ex.getMessage());
+                    } else {
+                        getLogger().warning("JS error: " + entry.script + ".onTick ("
+                                + entry.runtime.getConsecutiveErrors() + "/5): " + ex.getMessage());
+                    }
+                } finally {
+                    if (started) endScript(player);
+                }
+            });
+        } finally {
+            mmo.endSlot();
+        }
+    }
+
     @Override
     public void onEnable() {
 
@@ -141,36 +277,14 @@ public class JsEngine extends JavaPlugin implements Listener {
 
         Bukkit.getPluginManager().registerEvents(this, this);
 
-        // One-tick dispatcher; each script controls its own TICK_RATE.
-        Bukkit.getScheduler().runTaskTimer(this, new Runnable() {
-            private long tick;
+        Bukkit.getScheduler().runTaskTimer(this, this::runTick, 1L, 1L);
 
-            @Override
-            public void run() {
-                tick++;
-                for (Player p : Bukkit.getOnlinePlayers()) {
-                    CachedInventory cache = inventoryCache.get(p.getUniqueId());
-                    if (cache == null)
-                        continue;
-                    for (TickEntry entry : cache.tickEntries) {
-                        ScriptRuntime runtime = scripts.get(entry.script);
-                        if (runtime != null && !runtime.isDisabled() && tick % runtime.tickRate == 0L) {
-                            callSlot(entry.script, "onTick", p, entry.slot, p, entry.item);
-                        }
-                    }
-                }
-            }
-        }, 1L, 1L);
-
-        // Lightweight safety net: compare live equipment to cached snapshots.
-        // NBT parsing, cloning and script resolution only happen when a slot actually
-        // changes.
         Bukkit.getScheduler().runTaskTimer(this, () -> {
             for (Player p : Bukkit.getOnlinePlayers()) {
                 if (hasEquipmentChanged(p))
                     updateCache(p);
             }
-        }, 20L, 10L);
+        }, 20L, INVENTORY_CHECK_INTERVAL);
 
         // Keep existing passives active while their behavior is migrated to JS.
         new Ocean(this, mmo);
@@ -180,8 +294,11 @@ public class JsEngine extends JavaPlugin implements Listener {
         if (getCommand("jsreload") != null) {
             getCommand("jsreload").setExecutor((sender, cmd, label, args) -> {
                 sender.sendMessage("§eReloading JS...");
+                for (Player p : Bukkit.getOnlinePlayers()) cleanupPlayer(p);
                 mmo.clearAll();
                 inventoryCache.clear();
+                itemScriptCache.clear();
+                mappedScriptCache.clear();
                 reloadConfig();
                 loadScripts();
                 for (Player p : Bukkit.getOnlinePlayers()) {
@@ -292,13 +409,11 @@ public class JsEngine extends JavaPlugin implements Listener {
 
         ScriptRuntime runtime = scripts.get(script);
 
-        if (runtime == null)
+        if (runtime == null || !runtime.cachedFunctions.containsKey("onTick"))
             return;
 
-        if (!runtime.cachedFunctions.containsKey("onTick"))
-            return;
-
-        cache.tickEntries.add(new TickEntry(script, item, slot));
+        cache.tickEntries.add(new TickEntry(script, item, slot, runtime,
+                runtime.cachedFunctions.get("onTick")));
     }
     // ================= SCRIPT =================
 
@@ -317,28 +432,33 @@ public class JsEngine extends JavaPlugin implements Listener {
     }
 
     private void loadScripts() {
-        for (ScriptRuntime rt : scripts.values()) {
-            try {
-                rt.ctx.close();
-            } catch (Exception e) {
-                e.printStackTrace();
-            }
-        }
+        itemScriptCache.clear();
+        mappedScriptCache.clear();
+        Map<String, ScriptRuntime> previous = new HashMap<>(scripts);
         scripts.clear();
 
         File folder = new File(getDataFolder(), "scripts");
         File[] files = folder.listFiles((dir, name) -> name.toLowerCase().endsWith(".js"));
 
         if (files == null)
-            return;
+            files = new File[0];
 
+        java.util.Set<Context> contextsToClose = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        java.util.Set<String> seenKeys = new java.util.HashSet<>();
         for (File file : files) {
             String key = file.getName().replace(".js", "").toUpperCase();
+            if (!seenKeys.add(key)) {
+                getLogger().warning("Bỏ qua script trùng tên không phân biệt chữ hoa/thường: " + file.getName());
+                continue;
+            }
+            ScriptRuntime previousRuntime = previous.get(key);
+            if (previousRuntime != null) contextsToClose.add(previousRuntime.ctx);
 
+            Context ctx = null;
             try {
                 String code = Files.readString(file.toPath(), StandardCharsets.UTF_8);
 
-                Context ctx = Context.newBuilder("js")
+                ctx = Context.newBuilder("js")
                         .engine(polyglotEngine)
                         .allowAllAccess(true)
                         .allowHostAccess(HostAccess.ALL)
@@ -357,20 +477,41 @@ public class JsEngine extends JavaPlugin implements Listener {
                 ctx.getBindings("js").putMember("MMO", mmo);
                 ctx.eval("js", code);
 
-                scripts.put(key, new ScriptRuntime(ctx));
+                ScriptRuntime runtime = new ScriptRuntime(ctx);
+                ScriptRuntime old = scripts.put(key, runtime);
+                if (old != null) contextsToClose.add(old.ctx);
+                contextsToClose.remove(runtime.ctx);
 
                 getLogger().info("✔ Loaded: " + key);
 
             } catch (Exception e) {
+                if (ctx != null) {
+                    try {
+                        ctx.close();
+                    } catch (Exception ignored) {
+                    }
+                }
+                ScriptRuntime active = scripts.get(key);
+                if (previousRuntime != null && active == null) scripts.put(key, previousRuntime);
                 getLogger().warning("❌ Error: " + file.getName());
                 e.printStackTrace();
+            }
+        }
+        java.util.Set<Context> activeContexts = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (ScriptRuntime runtime : scripts.values()) activeContexts.add(runtime.ctx);
+        for (Context context : contextsToClose) {
+            if (activeContexts.contains(context)) continue;
+            try {
+                context.close();
+            } catch (Exception e) {
+                getLogger().warning("Không thể đóng JS context: " + e.getMessage());
             }
         }
     }
 
     private void call(String key, String fnName, Object... args) {
         ScriptRuntime rt = scripts.get(key);
-        if (rt == null || rt.isDisabled())
+        if (rt == null || (rt.isDisabled() && !"onUnequip".equals(fnName)))
             return;
 
         try {
@@ -396,21 +537,25 @@ public class JsEngine extends JavaPlugin implements Listener {
         if (item == null || item.getType().isAir())
             return null;
 
-        if (item.hasItemMeta()) {
-            String tagged = item.getItemMeta().getPersistentDataContainer()
-                    .get(jsKey, PersistentDataType.STRING);
+        ItemMeta itemMeta = item.getItemMeta();
+        if (itemMeta != null) {
+            String tagged = itemMeta.getPersistentDataContainer().get(jsKey, PersistentDataType.STRING);
             if (tagged != null && scripts.containsKey(tagged.toUpperCase()))
                 return tagged.toUpperCase();
         }
         // config.yml: item-scripts.<MMOItems_ID>: <SCRIPT_NAME>
         String itemId = mmo.getId(item);
-        if (itemId == null)
-            return null;
-        String mapped = getConfig().getString("item-scripts." + itemId);
-        if (mapped == null || mapped.isBlank())
-            return null;
+        if (itemId == null) return null;
+        Map<String, String> byId = itemScriptCache.computeIfAbsent(item.getType(), type -> new ConcurrentHashMap<>());
+        String cached = byId.get(itemId);
+        if (cached != null) return cached.isEmpty() ? null : cached;
+        String mapped = mappedScriptCache.computeIfAbsent(itemId,
+                id -> getConfig().getString("item-scripts." + id, ""));
+        if (mapped == null || mapped.isBlank()) return null;
         mapped = mapped.replace(".js", "").toUpperCase();
-        return scripts.containsKey(mapped) ? mapped : null;
+        String result = scripts.containsKey(mapped) ? mapped : "";
+        if (byId.size() < 4096) byId.putIfAbsent(itemId, result);
+        return result.isEmpty() ? null : result;
     }
 
     // ================= EVENTS =================
@@ -435,7 +580,7 @@ public class JsEngine extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
-        inventoryCache.remove(e.getPlayer().getUniqueId());
+        cleanupPlayer(e.getPlayer());
         mmo.clearAll(
                 e.getPlayer());
     }
@@ -596,25 +741,44 @@ public class JsEngine extends JavaPlugin implements Listener {
     }
 
     private boolean sameItem(ItemStack a, ItemStack b) {
-        if (a == null || a.getType().isAir())
-            return b == null || b.getType().isAir();
-        if (b == null || b.getType().isAir())
-            return false;
+        if (a == null || a.getType().isAir()) return b == null || b.getType().isAir();
+        if (b == null || b.getType().isAir()) return false;
         return a.getAmount() == b.getAmount() && a.isSimilar(b);
     }
 
     private void callSlot(String script, String function, Player player, String slot, Object... args) {
-        ScriptRuntime runtime = scripts.get(script);
-        if (runtime == null)
-            return;
-        if (runtime.requireSlot != null && !runtime.requireSlot.equalsIgnoreCase(slot))
-            return;
-        mmo.beginSlot(player, slot);
-        try {
-            call(script, function, args);
-        } finally {
-            mmo.endSlot();
-        }
+        runScript(player, script, function, slot, args);
+    }
+
+    public void clearStatScope(Player player, String slot) {
+        mmo.clearSlotModifiers(player, slot);
+    }
+
+    public void cleanupPlayer(Player player) {
+        if (player == null) return;
+        CachedInventory cache = inventoryCache.remove(player.getUniqueId());
+        if (cache == null) return;
+        cleanupSlot(player, cache.mainScript, cache.mainHand, "main");
+        cleanupSlot(player, cache.offScript, cache.offHand, "off");
+        cleanupSlot(player, cache.helmetScript, cache.helmet, "helmet");
+        cleanupSlot(player, cache.chestScript, cache.chest, "chest");
+        cleanupSlot(player, cache.legsScript, cache.legs, "legs");
+        cleanupSlot(player, cache.bootsScript, cache.boots, "boots");
+    }
+
+    public void cleanupScriptSlot(Player player, String script, String slot, Object... args) {
+        runSlotBatch(player, slot, () -> {
+            if (script != null) runScriptInternal(player, script, "onUnequip", slot, args);
+            mmo.clearSlotModifiers(player, slot);
+        });
+    }
+
+    private void cleanupSlot(Player player, String script, ItemStack item, String slot) {
+        cleanupScriptSlot(player, script, slot, player, item);
+    }
+
+    public void refreshCachedPlayer(Player player) {
+        if (player != null) updateCache(player);
     }
 
     private boolean hasEquipmentChanged(Player player) {
@@ -632,13 +796,29 @@ public class JsEngine extends JavaPlugin implements Listener {
 
     private void updateCache(Player p) {
         CachedInventory existing = inventoryCache.get(p.getUniqueId());
-        if (existing != null && !hasEquipmentChanged(p))
-            return;
-        CachedInventory cache = inventoryCache.computeIfAbsent(
-                p.getUniqueId(),
-                k -> new CachedInventory());
+        if (existing != null && !hasEquipmentChanged(p)) return;
+        runStatBatch(p, () -> {
+            boolean started = beginScript(p);
+            try {
+                updateCacheNow(p, existing);
+            } finally {
+                if (started) endScript(p);
+            }
+        });
+    }
+
+    private void updateCacheNow(Player p, CachedInventory existing) {
+        CachedInventory cache = existing == null
+                ? inventoryCache.computeIfAbsent(p.getUniqueId(), k -> new CachedInventory())
+                : existing;
 
         PlayerInventory inv = p.getInventory();
+        boolean mainChanged = !sameItem(cache.mainHand, inv.getItemInMainHand());
+        boolean offChanged = !sameItem(cache.offHand, inv.getItemInOffHand());
+        boolean helmetChanged = !sameItem(cache.helmet, inv.getHelmet());
+        boolean chestChanged = !sameItem(cache.chest, inv.getChestplate());
+        boolean legsChanged = !sameItem(cache.legs, inv.getLeggings());
+        boolean bootsChanged = !sameItem(cache.boots, inv.getBoots());
 
         String oldMainScript = cache.mainScript;
         String oldOffScript = cache.offScript;
@@ -670,53 +850,35 @@ public class JsEngine extends JavaPlugin implements Listener {
 
         rebuildTickEntries(cache);
 
-        if (!Objects.equals(oldMainScript, cache.mainScript) || !sameItem(oldMain, cache.mainHand)) {
-            if (oldMainScript != null) {
-                callSlot(oldMainScript, "onUnequip", p, "main", p, oldMain);
-                mmo.clearSlotModifiers(p, "main");
-            }
+        if (!Objects.equals(oldMainScript, cache.mainScript) || mainChanged) {
+            cleanupScriptSlot(p, oldMainScript, "main", p, oldMain);
             if (cache.mainScript != null)
                 callSlot(cache.mainScript, "onEquip", p, "main", p, cache.mainHand);
         }
 
-        if (!Objects.equals(oldOffScript, cache.offScript) || !sameItem(oldOff, cache.offHand)) {
-            if (oldOffScript != null) {
-                callSlot(oldOffScript, "onUnequip", p, "off", p, oldOff);
-                mmo.clearSlotModifiers(p, "off");
-            }
+        if (!Objects.equals(oldOffScript, cache.offScript) || offChanged) {
+            cleanupScriptSlot(p, oldOffScript, "off", p, oldOff);
             if (cache.offScript != null)
                 callSlot(cache.offScript, "onEquip", p, "off", p, cache.offHand);
         }
 
-        if (!Objects.equals(oldHelmetScript, cache.helmetScript) || !sameItem(oldHelmet, cache.helmet)) {
-            if (oldHelmetScript != null) {
-                callSlot(oldHelmetScript, "onUnequip", p, "helmet", p, oldHelmet);
-                mmo.clearSlotModifiers(p, "helmet");
-            }
+        if (!Objects.equals(oldHelmetScript, cache.helmetScript) || helmetChanged) {
+            cleanupScriptSlot(p, oldHelmetScript, "helmet", p, oldHelmet);
             if (cache.helmetScript != null)
                 callSlot(cache.helmetScript, "onEquip", p, "helmet", p, cache.helmet);
         }
-        if (!Objects.equals(oldChestScript, cache.chestScript) || !sameItem(oldChest, cache.chest)) {
-            if (oldChestScript != null) {
-                callSlot(oldChestScript, "onUnequip", p, "chest", p, oldChest);
-                mmo.clearSlotModifiers(p, "chest");
-            }
+        if (!Objects.equals(oldChestScript, cache.chestScript) || chestChanged) {
+            cleanupScriptSlot(p, oldChestScript, "chest", p, oldChest);
             if (cache.chestScript != null)
                 callSlot(cache.chestScript, "onEquip", p, "chest", p, cache.chest);
         }
-        if (!Objects.equals(oldLegsScript, cache.legsScript) || !sameItem(oldLegs, cache.legs)) {
-            if (oldLegsScript != null) {
-                callSlot(oldLegsScript, "onUnequip", p, "legs", p, oldLegs);
-                mmo.clearSlotModifiers(p, "legs");
-            }
+        if (!Objects.equals(oldLegsScript, cache.legsScript) || legsChanged) {
+            cleanupScriptSlot(p, oldLegsScript, "legs", p, oldLegs);
             if (cache.legsScript != null)
                 callSlot(cache.legsScript, "onEquip", p, "legs", p, cache.legs);
         }
-        if (!Objects.equals(oldBootsScript, cache.bootsScript) || !sameItem(oldBoots, cache.boots)) {
-            if (oldBootsScript != null) {
-                callSlot(oldBootsScript, "onUnequip", p, "boots", p, oldBoots);
-                mmo.clearSlotModifiers(p, "boots");
-            }
+        if (!Objects.equals(oldBootsScript, cache.bootsScript) || bootsChanged) {
+            cleanupScriptSlot(p, oldBootsScript, "boots", p, oldBoots);
             if (cache.bootsScript != null)
                 callSlot(cache.bootsScript, "onEquip", p, "boots", p, cache.boots);
         }

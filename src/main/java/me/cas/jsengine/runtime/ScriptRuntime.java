@@ -33,8 +33,8 @@ public final class ScriptRuntime {
     }
     public final int tickRate;
     public final String requireSlot;
-    private int consecutiveErrors;
-    private boolean disabled;
+    private volatile int consecutiveErrors;
+    private volatile boolean disabled;
 
     public synchronized boolean recordFailure() {
         consecutiveErrors++;
@@ -43,6 +43,6 @@ public final class ScriptRuntime {
     }
 
     public synchronized void recordSuccess() { consecutiveErrors = 0; }
-    public synchronized int getConsecutiveErrors() { return consecutiveErrors; }
-    public synchronized boolean isDisabled() { return disabled; }
+    public int getConsecutiveErrors() { return consecutiveErrors; }
+    public boolean isDisabled() { return disabled; }
 }

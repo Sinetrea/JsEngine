@@ -24,4 +24,3 @@ public final class CachedInventory {
 
     public final List<TickEntry> tickEntries = new ArrayList<>();
 }
-

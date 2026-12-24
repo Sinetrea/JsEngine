@@ -18,6 +18,9 @@ import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerItemHeldEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.scheduler.BukkitTask;
@@ -50,6 +53,7 @@ public class SeraphicPassive implements Listener {
     private static final double LOW_HP_HEAL_PER_SECOND = 0.05;
     private static final int LOW_HP_HEAL_SECONDS = 4;
     private static final long LOW_HP_HEAL_COOLDOWN_MS = 30_000L;
+    private static final int PASSIVE_CHECK_INTERVAL = 10;
 
     // Lumen Mark
     private static final int MARK_MAX_STACKS = 10;
@@ -81,6 +85,7 @@ public class SeraphicPassive implements Listener {
     private final Map<UUID, MarkData> marks = new ConcurrentHashMap<>();
     private final Map<UUID, PendingJudgment> pendingJudgments = new ConcurrentHashMap<>();
     private final Map<UUID, BukkitTask> regenTasks = new ConcurrentHashMap<>();
+    private final java.util.Set<UUID> highHpApplied = ConcurrentHashMap.newKeySet();
 
     private static final class MarkData {
         private final UUID owner;
@@ -111,18 +116,49 @@ public class SeraphicPassive implements Listener {
             for (Player player : Bukkit.getOnlinePlayers()) {
                 boolean highHp = isHolding(player)
                         && player.getHealth() > player.getMaxHealth() * HIGH_HP_THRESHOLD;
-                mmo.syncRelative(player, HIGH_HP_DAMAGE_KEY, highHp,
-                        "ATTACK_DAMAGE", HIGH_HP_DAMAGE_BONUS);
-                mmo.syncRelative(player, HIGH_HP_SPEED_KEY, highHp,
-                        "ATTACK_SPEED", HIGH_HP_SPEED_BONUS);
+                boolean was = highHpApplied.contains(player.getUniqueId());
+                if (highHp != was) syncHighHp(player, highHp);
             }
 
             long now = System.currentTimeMillis();
             marks.entrySet().removeIf(entry -> now >= entry.getValue().expireAt);
             judgmentDamageReductionUntil.entrySet().removeIf(entry -> now >= entry.getValue());
-            reviveImmunityUntil.entrySet().removeIf(entry -> now >= entry.getValue());
-        }, 0L, 10L);
+        }, 0L, PASSIVE_CHECK_INTERVAL);
     }
+
+    private void syncHighHp(Player player, boolean highHp) {
+        plugin.runStatBatch(player, () -> {
+            mmo.syncRelative(player, HIGH_HP_DAMAGE_KEY, highHp,
+                    "ATTACK_DAMAGE", HIGH_HP_DAMAGE_BONUS);
+            mmo.syncRelative(player, HIGH_HP_SPEED_KEY, highHp,
+                    "ATTACK_SPEED", HIGH_HP_SPEED_BONUS);
+        });
+        if (highHp) highHpApplied.add(player.getUniqueId());
+        else highHpApplied.remove(player.getUniqueId());
+    }
+
+    private void refreshHighHp(Player player) {
+        boolean highHp = isHolding(player)
+                && player.getHealth() > player.getMaxHealth() * HIGH_HP_THRESHOLD;
+        if (highHp != highHpApplied.contains(player.getUniqueId()))
+            syncHighHp(player, highHp);
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        Bukkit.getScheduler().runTask(plugin, () -> refreshHighHp(event.getPlayer()));
+    }
+
+    @EventHandler
+    public void onHeldItemChange(PlayerItemHeldEvent event) {
+        Bukkit.getScheduler().runTask(plugin, () -> refreshHighHp(event.getPlayer()));
+    }
+
+    @EventHandler
+    public void onSwapHands(PlayerSwapHandItemsEvent event) {
+        Bukkit.getScheduler().runTask(plugin, () -> refreshHighHp(event.getPlayer()));
+    }
+
 
     private boolean isHolding(Player player) {
         ItemStack item = player.getInventory().getItemInMainHand();
@@ -386,6 +422,7 @@ public class SeraphicPassive implements Listener {
         UUID id = player.getUniqueId();
         mmo.removeStat(player, HIGH_HP_DAMAGE_KEY);
         mmo.removeStat(player, HIGH_HP_SPEED_KEY);
+        highHpApplied.remove(id);
         reviveImmunityUntil.remove(id);
         judgmentDamageReductionUntil.remove(id);
         BukkitTask task = regenTasks.remove(id);
