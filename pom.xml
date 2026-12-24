@@ -1,20 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
-                             http://www.m​aven.apache.org/xsd/maven-4.0.0.xsd">
-
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>me.cas</groupId>
     <artifactId>JsEngine</artifactId>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
+    <packaging>jar</packaging>
 
     <properties>
         <java.version>21</java.version>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <paper.version>1.21.4-R0.1-SNAPSHOT</paper.version>
-        <graal.version>22.3.3</graal.version>
+        <graal.version>23.1.7</graal.version>
     </properties>
 
     <repositories>
@@ -25,8 +25,6 @@
     </repositories>
 
     <dependencies>
-
-        <!-- ===== PAPER ===== -->
         <dependency>
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
@@ -34,43 +32,27 @@
             <scope>provided</scope>
         </dependency>
 
-        <!-- ===== GRAALJS FULL ===== -->
+    <!-- GraalVM Polyglot API -->
+    <dependency>
+        <groupId>org.graalvm.polyglot</groupId>
+        <artifactId>polyglot</artifactId>
+        <version>${graal.version}</version>
+    </dependency>
 
-        <!-- JavaScript -->
-        <dependency>
-            <groupId>org.graalvm.js</groupId>
-            <artifactId>js</artifactId>
-            <version>${graal.version}</version>
-        </dependency>
+    <!-- GraalJS Runtime + Truffle -->
+    <dependency>
+        <groupId>org.graalvm.polyglot</groupId>
+        <artifactId>js</artifactId>
+        <version>${graal.version}</version>
+        <type>pom</type>
+    </dependency>
+    <dependency>
+        <groupId>org.graalvm.truffle</groupId>
+        <artifactId>truffle-api</artifactId>
+        <version>${graal.version}</version>
+    </dependency>
 
-        <dependency>
-            <groupId>org.graalvm.regex</groupId>
-            <artifactId>regex</artifactId>
-            <version>${graal.version}</version>
-        </dependency>
-
-        <!-- Truffle -->
-        <dependency>
-            <groupId>org.graalvm.truffle</groupId>
-            <artifactId>truffle-api</artifactId>
-            <version>${graal.version}</version>
-        </dependency>
-
-        <!-- SDK -->
-        <dependency>
-            <groupId>org.graalvm.sdk</groupId>
-            <artifactId>graal-sdk</artifactId>
-            <version>${graal.version}</version>
-        </dependency>
-
-        <!-- ScriptEngine -->
-        <dependency>
-            <groupId>org.graalvm.js</groupId>
-            <artifactId>js-scriptengine</artifactId>
-            <version>${graal.version}</version>
-        </dependency>
-
-        <!-- ===== MMO ITEMS ===== -->
+        <!-- MMOItems and MythicLib are server plugins: compile-only local JARs. -->
         <dependency>
             <groupId>local</groupId>
             <artifactId>MMOItems</artifactId>
@@ -78,7 +60,6 @@
             <scope>system</scope>
             <systemPath>${project.basedir}/libs/MMOItems-6.10.1-SNAPSHOT.jar</systemPath>
         </dependency>
-        <!-- ===== MYTHIC LIB ===== -->
         <dependency>
             <groupId>local</groupId>
             <artifactId>MythicLib</artifactId>
@@ -87,42 +68,48 @@
             <systemPath>${project.basedir}/libs/MythicLib-dist-1.7.1-SNAPSHOT.jar</systemPath>
         </dependency>
 
+        <!-- bStats support retained from CustomMMOItemsStats. -->
+        <dependency>
+            <groupId>org.bstats</groupId>
+            <artifactId>bstats-bukkit</artifactId>
+            <version>3.0.2</version>
+        </dependency>
     </dependencies>
 
     <build>
         <plugins>
-
-            <!-- COMPILER -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
-                <version>3.11.0</version>
+                <version>3.13.0</version>
                 <configuration>
                     <release>${java.version}</release>
                 </configuration>
             </plugin>
-
-            <!-- SHADE (KHÔNG RELOCATE GRAAL) -->
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-shade-plugin</artifactId>
-                <version>3.5.0</version>
+                <version>3.5.3</version>
                 <executions>
                     <execution>
                         <phase>package</phase>
-                        <goals>
-                            <goal>shade</goal>
-                        </goals>
+                        <goals><goal>shade</goal></goals>
                         <configuration>
                             <minimizeJar>false</minimizeJar>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
                             <transformers>
                                 <transformer implementation="org.apache.maven.plugins.shade.resource.ServicesResourceTransformer"/>
                             </transformers>
+                            <relocations>
+                                <relocation>
+                                    <pattern>org.bstats</pattern>
+                                    <shadedPattern>me.cas.jsengine.lib.bstats</shadedPattern>
+                                </relocation>
+                            </relocations>
                         </configuration>
                     </execution>
                 </executions>
             </plugin>
-
         </plugins>
     </build>
 </project>

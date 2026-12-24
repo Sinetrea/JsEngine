@@ -76,6 +76,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import com.oracle.truffle.api.Truffle;
 
 public class JsEngine extends JavaPlugin implements Listener {
 
@@ -126,10 +127,14 @@ public class JsEngine extends JavaPlugin implements Listener {
         saveDefaultConfig();
 
         jsKey = new NamespacedKey(this, "js-skill");
-        if (polyglotEngine == null)
-            polyglotEngine = Engine.create();
 
+        if (polyglotEngine == null) {
+            polyglotEngine = Engine.newBuilder()
+                    .option("engine.WarnInterpreterOnly", "true")
+                    .build();
+        }
         loadScripts();
+
         for (Player p : Bukkit.getOnlinePlayers()) {
             updateCache(p);
         }
@@ -340,6 +345,13 @@ public class JsEngine extends JavaPlugin implements Listener {
                         .allowHostClassLookup(s -> true)
                         .option("js.nashorn-compat", "true")
                         .build();
+                ctx.getBindings("js").putMember("print", (java.util.function.Consumer<Object>) message -> {
+                    getLogger().info("[JS] " + message);
+                });
+
+                ctx.getBindings("js").putMember("log", (java.util.function.Consumer<Object>) message -> {
+                    getLogger().info("[JS] " + message);
+                });
 
                 ctx.getBindings("js").putMember("Bukkit", Bukkit.class);
                 ctx.getBindings("js").putMember("MMO", mmo);
